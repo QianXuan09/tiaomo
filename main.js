@@ -33,6 +33,9 @@ const DEFAULT_SETTINGS = {
   imageWidth: 400,
   defaultBatchKg: 20,
   defaultWastage: 2,
+  defaultLabCondition: "D65/10",
+  aniloxUnit: "lpi",
+  aniloxPresets: "200,250,300,350,400,450,500,600,700,800,1000",
 };
 
 /* 常用印墨颜色名 → 十六进制，用于中文色名识别与自动命名 */
@@ -1267,6 +1270,124 @@ class LabField {
   }
 }
 
+
+function parseAniloxPresets(value) {
+  const numbers = String(value || "")
+    .split(/[,，\s]+/)
+    .map((item) => Number(item))
+    .filter((item) => Number.isFinite(item) && item > 0);
+  return Array.from(new Set(numbers)).sort((a, b) => a - b);
+}
+
+function normalizeLineValue(value) {
+  return String(value || "")
+    .trim()
+    .replace(/\s*(lpi|l\/cm|线\/英寸|线\/厘米)\s*$/i, "")
+    .trim();
+}
+
+/** 网辊线数：常用值下拉 + 自定义输入 + 单位选择 */
+function createLineControl(initialValue, initialUnit, settings, onChange) {
+  const wrap = createEl("div", "ink-line-control");
+  const select = createEl("select", "ink-select ink-line-select");
+  const custom = createEl("input", "ink-input ink-line-custom");
+  custom.type = "text";
+  custom.inputMode = "decimal";
+  custom.placeholder = "自定义";
+  custom.style.display = "none";
+  const unit = createEl("select", "ink-select ink-line-unit");
+  ["lpi", "l/cm"].forEach((value) => {
+    const option = createEl("option", "", value);
+    option.value = value;
+    unit.appendChild(option);
+  });
+
+  const initial = normalizeLineValue(initialValue);
+  let currentValue = initial;
+  let currentUnit = ["lpi", "l/cm"].indexOf(initialUnit) !== -1 ? initialUnit : "lpi";
+  const presets = parseAniloxPresets(settings.aniloxPresets);
+  const values = [""].concat(presets.map(String));
+  if (initial && values.indexOf(initial) === -1) values.push(initial);
+  values.forEach((value) => {
+    const option = createEl("option", "", value === "" ? "未设置" : value);
+    option.value = value;
+    select.appendChild(option);
+  });
+  const customOption = createEl("option", "", "自定义…");
+  customOption.value = "__custom";
+  select.appendChild(customOption);
+
+  wrap.appendChild(select);
+  wrap.appendChild(custom);
+  wrap.appendChild(unit);
+  Array.from(select.querySelectorAll("option")).forEach((option) => {
+    option.selected = option.value === (initial || "");
+  });
+  Array.from(unit.querySelectorAll("option")).forEach((option) => {
+    option.selected = option.value === currentUnit;
+  });
+
+  const sync = () => {
+    const isCustom = select.value === "__custom";
+    custom.style.display = isCustom ? "" : "none";
+    if (isCustom) {
+      currentValue = normalizeLineValue(custom.value);
+      custom.focus();
+    } else {
+      currentValue = normalizeLineValue(select.value);
+    }
+    currentUnit = unit.value || currentUnit;
+    if (typeof onChange === "function") onChange();
+  };
+  select.addEventListener("change", sync);
+  custom.addEventListener("input", () => {
+    currentValue = normalizeLineValue(custom.value);
+    if (typeof onChange === "function") onChange();
+  });
+  unit.addEventListener("change", () => {
+    currentUnit = unit.value || currentUnit;
+    if (typeof onChange === "function") onChange();
+  });
+
+  const selectValue = (value) => {
+    let found = false;
+    Array.from(select.querySelectorAll("option")).forEach((option) => {
+      if (option.value === value) found = true;
+    });
+    if (!found && value) {
+      const option = createEl("option", "", value);
+      option.value = value;
+      select.insertBefore(option, customOption);
+    }
+    Array.from(select.querySelectorAll("option")).forEach((option) => {
+      option.selected = option.value === (value || "");
+    });
+  };
+
+  return {
+    el: wrap,
+    getValue() {
+      if (select.value === "__custom") return normalizeLineValue(custom.value);
+      return currentValue;
+    },
+    getUnit() {
+      return currentUnit;
+    },
+    setValue(value, nextUnit) {
+      const normalized = normalizeLineValue(value);
+      currentValue = normalized;
+      if (nextUnit && ["lpi", "l/cm"].indexOf(nextUnit) !== -1) {
+        currentUnit = nextUnit;
+        Array.from(unit.querySelectorAll("option")).forEach((option) => {
+          option.selected = option.value === nextUnit;
+        });
+      }
+      selectValue(normalized);
+      if (typeof onChange === "function") onChange();
+    },
+  };
+}
+
 /* ------------------------------------------------------------------ */
 /* Markdown 生成                                                       */
 /* ------------------------------------------------------------------ */
@@ -1282,7 +1403,9 @@ function buildNoteContent(data, settings) {
   const labBasis = printLab ? "print" : proofLab ? "proof" : data.labBasis || "";
   const labSource =
     (printLab ? data.printSource : proofLab ? data.proofSource : data.labSource) || "measured";
-  const ruling = String(data.screenRuling || "").trim().replace(/\s*lpi$/i, "");
+  const ruling = normalizeLineValue(data.screenRuling);
+  const rulingUnit = data.rulingUnit === "l/cm" ? "l/cm" : "lpi";
+  const labCondition = data.labCondition || "D65/2";
   const total = (data.components || []).reduce((sum, c) => sum + (Number(c.ratio) || 0), 0);
   const lines = [];
 
@@ -1308,7 +1431,9 @@ function buildNoteContent(data, settings) {
   }
   if (printLab && ruling) {
     put("screenRuling", /^\d+(\.\d+)?$/.test(ruling) ? Number(ruling) : ruling);
+    put("rulingUnit", rulingUnit);
   }
+  if (lab) put("labCondition", labCondition);
   if (lab) {
     put("labL", Number(lab.l.toFixed(2)));
     put("labA", Number(lab.a.toFixed(2)));
@@ -1375,7 +1500,7 @@ function buildNoteContent(data, settings) {
           printHex +
           " · " +
           formatLabMarkdown(printLab) +
-          (ruling ? " · " + ruling + " lpi" : "")
+          (ruling ? " · " + ruling + " " + rulingUnit : "")
       );
     }
     if (proofLab && printLab) {
@@ -1406,7 +1531,8 @@ function buildNoteContent(data, settings) {
     ["计量单位", unit],
     ["印刷 Lab", printLab ? formatLabMarkdown(printLab) : ""],
     ["展色轮 Lab", proofLab ? formatLabMarkdown(proofLab) : ""],
-    ["网线数", printLab && ruling ? ruling + " lpi" : ""],
+    ["网辊线数", printLab && ruling ? ruling + " " + rulingUnit : ""],
+    ["测量条件", lab ? labCondition : ""],
     ["色差仪 Lab", !printLab && !proofLab && lab ? formatLabMarkdown(lab) : ""],
   ].filter((row) => String(row[1]).trim());
   if (infoRows.length) {
@@ -1668,7 +1794,11 @@ class InkFormulaPlugin extends Plugin {
     const screenRuling =
       fm.screenRuling === undefined || fm.screenRuling === null
         ? ""
-        : String(fm.screenRuling).replace(/\s*lpi$/i, "");
+        : normalizeLineValue(fm.screenRuling);
+    const rulingUnit = fm.rulingUnit === "l/cm" ? "l/cm" : settings.aniloxUnit || "lpi";
+    const labCondition = fm.labCondition
+      ? String(fm.labCondition)
+      : settings.defaultLabCondition || "D65/10";
     let components = [];
     if (Array.isArray(fm.components)) {
       components = fm.components
@@ -1715,6 +1845,8 @@ class InkFormulaPlugin extends Plugin {
       proofSource,
       proofTrusted,
       screenRuling,
+      rulingUnit,
+      labCondition,
       base: fm.base ? String(fm.base) : "",
       usage: fm.usage ? String(fm.usage) : "",
       unit: fm.unit ? String(fm.unit) : settings.defaultUnit,
@@ -1855,6 +1987,49 @@ class InkFormulaSettingTab extends PluginSettingTab {
           .setValue(this.plugin.settings.defaultUnit)
           .onChange(async (value) => {
             this.plugin.settings.defaultUnit = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("色差仪测量条件")
+      .setDesc("记录并显示 Lab 的光源/观察者条件；屏幕仍按 sRGB（D65）近似。")
+      .addDropdown((dropdown) =>
+        dropdown
+          .addOptions({
+            "D65/2": "D65 / 2°",
+            "D65/10": "D65 / 10°",
+            "D50/2": "D50 / 2°",
+          })
+          .setValue(this.plugin.settings.defaultLabCondition)
+          .onChange(async (value) => {
+            this.plugin.settings.defaultLabCondition = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("网辊线数单位")
+      .setDesc("记录和对比时使用的单位：线/英寸（lpi）或线/厘米（l/cm）。")
+      .addDropdown((dropdown) =>
+        dropdown
+          .addOptions({ lpi: "lpi（线/英寸）", "l/cm": "l/cm（线/厘米）" })
+          .setValue(this.plugin.settings.aniloxUnit)
+          .onChange(async (value) => {
+            this.plugin.settings.aniloxUnit = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("网辊线数预设")
+      .setDesc("用逗号分隔，编辑配方时可从这些常用值中选择，也支持手动输入。")
+      .addText((text) =>
+        text
+          .setPlaceholder("200,250,300,400,500,600")
+          .setValue(this.plugin.settings.aniloxPresets)
+          .onChange(async (value) => {
+            this.plugin.settings.aniloxPresets = value;
             await this.plugin.saveSettings();
           })
       );
@@ -2241,7 +2416,10 @@ class FormulaLibraryView extends ItemView {
 
     if (formula.printLab && formula.proofLab) {
       const difference = deltaE2000(formula.proofLab, formula.printLab);
-      const ruling = formula.screenRuling ? " @" + formula.screenRuling + " lpi" : "";
+      const rulingUnit = formula.rulingUnit === "l/cm" ? "l/cm" : "lpi";
+      const ruling = formula.screenRuling
+        ? " @" + formula.screenRuling + " " + rulingUnit
+        : "";
       body.appendChild(
         createEl(
           "div",
@@ -2533,6 +2711,22 @@ class FormulaModal extends Modal {
       "印刷色优先进入颜色模型；展色轮色用于和印刷色对比。两者都可直接粘贴色差仪读数。"
     );
 
+    const conditionRow = createEl("label", "ink-ruling-row");
+    conditionRow.appendChild(createEl("span", "ink-field-label", "色差仪测量条件"));
+    this.conditionEl = createEl("select", "ink-select ink-condition-select");
+    [
+      ["D65/2", "D65 / 2°"],
+      ["D65/10", "D65 / 10°"],
+      ["D50/2", "D50 / 2°"],
+    ].forEach(([value, label]) => {
+      const option = createEl("option", "", label);
+      option.value = value;
+      this.conditionEl.appendChild(option);
+    });
+    this.conditionEl.value = formula.labCondition || this.plugin.settings.defaultLabCondition || "D65/10";
+    conditionRow.appendChild(this.conditionEl);
+    labSection.appendChild(conditionRow);
+
     const printBlock = createEl("div", "ink-measure-block");
     const printHead = createEl("div", "ink-measure-head");
     printHead.appendChild(createEl("span", "ink-measure-title", "印刷色（最终成品）"));
@@ -2566,15 +2760,15 @@ class FormulaModal extends Modal {
     }
     this.printLabField.update();
 
-    const rulingRow = createEl("label", "ink-ruling-row");
-    rulingRow.appendChild(createEl("span", "ink-field-label", "印刷网线数（lpi）"));
-    this.screenRulingEl = createEl("input", "ink-input ink-screen-ruling");
-    this.screenRulingEl.type = "text";
-    this.screenRulingEl.inputMode = "numeric";
-    this.screenRulingEl.placeholder = "如 150";
-    this.screenRulingEl.value = formula.screenRuling || "";
-    this.screenRulingEl.addEventListener("input", () => this.updateColorComparison());
-    rulingRow.appendChild(this.screenRulingEl);
+    const rulingRow = createEl("div", "ink-ruling-row");
+    rulingRow.appendChild(createEl("span", "ink-field-label", "网辊线数"));
+    this.lineControl = createLineControl(
+      formula.screenRuling,
+      formula.rulingUnit || this.plugin.settings.aniloxUnit || "lpi",
+      this.plugin.settings,
+      () => this.updateColorComparison()
+    );
+    rulingRow.appendChild(this.lineControl.el);
     printBlock.appendChild(rulingRow);
     labSection.appendChild(printBlock);
 
@@ -2607,7 +2801,7 @@ class FormulaModal extends Modal {
       createEl(
         "p",
         "ink-section-note",
-        "提示：色差仪通常使用 D65/10°，本插件按 D65/2° 转换为屏幕颜色；超出 sRGB 的色样只能近似显示，以实测 Lab 和打样为准。"
+        "提示：屏幕按 sRGB（D65）近似显示；选 D65/10 时与 2° 有细微差异。超出 sRGB 的色样只能近似显示，以实测 Lab 和打样为准。"
       )
     );
 
@@ -2892,7 +3086,8 @@ class FormulaModal extends Modal {
     const printSrgb = labToSrgb(print);
     const proofSrgb = labToSrgb(proof);
     const difference = deltaE2000(proof, print);
-    const ruling = this.screenRulingEl ? this.screenRulingEl.value.trim() : "";
+    const ruling = this.lineControl ? this.lineControl.getValue() : "";
+    const rulingUnit = this.lineControl ? this.lineControl.getUnit() : "lpi";
     const card = createEl("div", "ink-compare-card");
 
     const printSide = createEl("div", "ink-compare-side");
@@ -2907,7 +3102,11 @@ class FormulaModal extends Modal {
     const deltaSide = createEl("div", "ink-compare-delta");
     deltaSide.appendChild(createEl("strong", "", "ΔE00 " + difference.toFixed(2)));
     deltaSide.appendChild(createEl("span", "ink-compare-de", describeDeltaE(difference)));
-    if (ruling) deltaSide.appendChild(createEl("span", "ink-compare-ruling", ruling + " lpi"));
+    if (ruling) {
+      deltaSide.appendChild(
+        createEl("span", "ink-compare-ruling", ruling + " " + rulingUnit)
+      );
+    }
     deltaSide.appendChild(
       createEl(
         "span",
@@ -3139,7 +3338,9 @@ class FormulaModal extends Modal {
       : "";
     const printSource = printLab ? this.printLabField.getSource() : "";
     const proofSource = proofLab ? this.proofLabField.getSource() : "";
-    const screenRuling = this.screenRulingEl.value.trim().replace(/\s*lpi$/i, "");
+    const screenRuling = this.lineControl ? this.lineControl.getValue() : "";
+    const rulingUnit = this.lineControl ? this.lineControl.getUnit() : "lpi";
+    const labCondition = this.conditionEl.value || this.plugin.settings.defaultLabCondition || "D65/10";
 
     const colorRaw = this.colorTextEl.value.trim();
     const resolvedColor = resolveColor(colorRaw);
@@ -3226,6 +3427,8 @@ class FormulaModal extends Modal {
         "proofLabB",
         "proofSource",
         "screenRuling",
+        "rulingUnit",
+        "labCondition",
         "base",
         "usage",
         "unit",
@@ -3264,6 +3467,8 @@ class FormulaModal extends Modal {
         proofLab,
         proofSource,
         screenRuling,
+        rulingUnit,
+        labCondition,
         base: this.baseEl.value.trim(),
         usage: this.usageEl.value.trim(),
         unit,
@@ -3614,14 +3819,30 @@ class CalibrationModal extends Modal {
     batchField.appendChild(this.batchEl);
     controls.appendChild(batchField);
 
-    const rulingField = createEl("label", "ink-batch-field");
-    rulingField.appendChild(createEl("span", "ink-field-label", "印刷网线数（lpi）"));
-    this.screenRulingEl = createEl("input", "ink-input ink-screen-ruling");
-    this.screenRulingEl.type = "text";
-    this.screenRulingEl.inputMode = "numeric";
-    this.screenRulingEl.placeholder = "如 150";
-    this.screenRulingEl.value = this.formula.screenRuling || "";
-    rulingField.appendChild(this.screenRulingEl);
+    const conditionField = createEl("label", "ink-batch-field");
+    conditionField.appendChild(createEl("span", "ink-field-label", "测量条件"));
+    this.conditionEl = createEl("select", "ink-select");
+    [
+      ["D65/2", "D65 / 2°"],
+      ["D65/10", "D65 / 10°"],
+      ["D50/2", "D50 / 2°"],
+    ].forEach(([value, label]) => {
+      const option = createEl("option", "", label);
+      option.value = value;
+      this.conditionEl.appendChild(option);
+    });
+    this.conditionEl.value = this.formula.labCondition || this.plugin.settings.defaultLabCondition || "D65/10";
+    conditionField.appendChild(this.conditionEl);
+    controls.appendChild(conditionField);
+
+    const rulingField = createEl("div", "ink-batch-field");
+    rulingField.appendChild(createEl("span", "ink-field-label", "网辊线数"));
+    this.lineControl = createLineControl(
+      this.formula.screenRuling,
+      this.formula.rulingUnit || this.plugin.settings.aniloxUnit || "lpi",
+      this.plugin.settings
+    );
+    rulingField.appendChild(this.lineControl.el);
     controls.appendChild(rulingField);
 
     const notesField = createEl("label", "ink-calibration-notes");
@@ -3652,7 +3873,10 @@ class CalibrationModal extends Modal {
         .reverse()
         .forEach((record) => {
           const type = record.type === "proof" ? "展色轮" : "印刷";
-          const ruling = record.screenRuling ? " @" + record.screenRuling + " lpi" : "";
+          const unit = record.rulingUnit === "l/cm" ? "l/cm" : "lpi";
+          const ruling = record.screenRuling
+            ? " @" + record.screenRuling + " " + unit
+            : "";
           const date = record.date ? String(record.date).slice(0, 10) : "";
           const lab =
             record.labL === undefined || record.labL === null
@@ -3763,7 +3987,9 @@ class CalibrationModal extends Modal {
       return;
     }
     const measureType = (this.typeEl.value || this.measureType) === "proof" ? "proof" : "print";
-    const screenRuling = this.screenRulingEl.value.trim().replace(/\s*lpi$/i, "");
+    const screenRuling = this.lineControl.getValue();
+    const rulingUnit = this.lineControl.getUnit();
+    const labCondition = this.conditionEl.value || this.plugin.settings.defaultLabCondition || "D65/10";
     const hasExistingPrint = !!(
       this.formula.printLab ||
       (this.formula.labBasis !== "proof" && this.formula.lab)
@@ -3791,9 +4017,11 @@ class CalibrationModal extends Modal {
             frontmatter.screenRuling = /^\d+(\.\d+)?$/.test(screenRuling)
               ? Number(screenRuling)
               : screenRuling;
+            frontmatter.rulingUnit = rulingUnit;
           } else {
             delete frontmatter.screenRuling;
           }
+          frontmatter.labCondition = labCondition;
           frontmatter.labL = Number(lab.l.toFixed(2));
           frontmatter.labA = Number(lab.a.toFixed(2));
           frontmatter.labB = Number(lab.b.toFixed(2));
@@ -3807,6 +4035,7 @@ class CalibrationModal extends Modal {
           frontmatter.proofLabB = Number(lab.b.toFixed(2));
           frontmatter.proofSource = "measured";
           if (!hasExistingPrint) {
+            frontmatter.labCondition = labCondition;
             frontmatter.labL = Number(lab.l.toFixed(2));
             frontmatter.labA = Number(lab.a.toFixed(2));
             frontmatter.labB = Number(lab.b.toFixed(2));
@@ -3821,6 +4050,8 @@ class CalibrationModal extends Modal {
         records.push({
           type: measureType,
           screenRuling: measureType === "print" ? screenRuling : "",
+          rulingUnit: measureType === "print" ? rulingUnit : "",
+          condition: labCondition,
           date: now,
           batchKg: batchKg === null ? "" : batchKg,
           labL: Number(lab.l.toFixed(2)),
@@ -4266,7 +4497,9 @@ class ColorMatchModal extends Modal {
         "ink-match-item-meta",
         [
           formula.code,
-          formula.screenRuling ? formula.screenRuling + " lpi" : "",
+          formula.screenRuling
+            ? formula.screenRuling + " " + (formula.rulingUnit === "l/cm" ? "l/cm" : "lpi")
+            : "",
           formula.lab ? formatLab(formula.lab) : "",
         ]
           .filter(Boolean)
@@ -4340,6 +4573,7 @@ InkFormulaPlugin.__internals = {
   buildMatchReport,
   copyText,
   LabField,
+  createLineControl,
   BatchModal,
   CalibrationModal,
   ColorMatchModal,

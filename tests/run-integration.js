@@ -242,7 +242,7 @@ plugin.settings = Object.assign({}, t.DEFAULT_SETTINGS, { openAfterCreate: false
   labRows[0].querySelector(".ink-ratio").value = "100";
   labModal.printLabField.setLab({ l: 53.24, a: 80.09, b: 67.2 });
   labModal.proofLabField.setLab({ l: 55.1, a: 76.2, b: 62.8 });
-  labModal.screenRulingEl.value = "150";
+  labModal.lineControl.setValue("150", "lpi");
   await labModal.save();
 
   const labPath = "调墨配方/INK-002 色差仪配方.md";
@@ -254,6 +254,8 @@ plugin.settings = Object.assign({}, t.DEFAULT_SETTINGS, { openAfterCreate: false
   ok(labNote.indexOf("printLabL: 53.24") !== -1, "print lab frontmatter saved");
   ok(labNote.indexOf("proofLabL: 55.1") !== -1, "proof lab frontmatter saved");
   ok(labNote.indexOf("screenRuling: 150") !== -1, "screen ruling saved");
+  ok(labNote.indexOf("rulingUnit: \"lpi\"") !== -1, "line unit saved");
+  ok(labNote.indexOf("labCondition: \"D65/10\"") !== -1, "measurement condition saved");
   ok(labNote.indexOf("labBasis: \"print\"") !== -1, "print is authoritative basis");
   ok(labNote.indexOf("展色 → 印刷") !== -1, "note contains proof/print comparison");
 
@@ -332,7 +334,7 @@ plugin.settings = Object.assign({}, t.DEFAULT_SETTINGS, { openAfterCreate: false
   calibration.open();
   calibration.labField.setLab({ l: 55, a: 75, b: 60 });
   calibration.batchEl.value = "10";
-  calibration.screenRulingEl.value = "175";
+  calibration.lineControl.setValue("175", "lpi");
   calibration.notesEl.value = "测试校准";
   await calibration.save();
   const calibratedFrontmatter = cache.get(labPath).frontmatter;
@@ -344,6 +346,8 @@ plugin.settings = Object.assign({}, t.DEFAULT_SETTINGS, { openAfterCreate: false
   eq(calibratedFrontmatter.calibrations[0].type, "print", "calibration type saved");
   eq(calibratedFrontmatter.calibrations[0].screenRuling, "175", "calibration screen ruling saved");
   eq(calibratedFrontmatter.screenRuling, 175, "screen ruling written as number");
+  eq(calibratedFrontmatter.rulingUnit, "lpi", "line unit written by calibration");
+  eq(calibratedFrontmatter.labCondition, "D65/10", "measurement condition written by calibration");
   eq(calibratedFrontmatter.labStale, undefined, "calibration clears stale flag");
 
   // 再补一次展色轮校准：不应覆盖印刷主色和网线数
@@ -354,7 +358,7 @@ plugin.settings = Object.assign({}, t.DEFAULT_SETTINGS, { openAfterCreate: false
   proofCalibration.typeEl.value = "proof";
   proofCalibration.switchMeasureType();
   proofCalibration.labField.setLab({ l: 54, a: 78, b: 64 });
-  proofCalibration.screenRulingEl.value = "200";
+  proofCalibration.lineControl.setValue("200", "lpi");
   await proofCalibration.save();
   eq(calibratedFrontmatter.proofLabL, 54, "proof calibration saved");
   eq(calibratedFrontmatter.labL, 55, "proof calibration keeps print as primary");
