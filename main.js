@@ -3835,7 +3835,7 @@ class CalibrationModal extends Modal {
     conditionField.appendChild(this.conditionEl);
     controls.appendChild(conditionField);
 
-    const rulingField = createEl("div", "ink-batch-field");
+    const rulingField = createEl("div", "ink-line-field");
     rulingField.appendChild(createEl("span", "ink-field-label", "网辊线数"));
     this.lineControl = createLineControl(
       this.formula.screenRuling,

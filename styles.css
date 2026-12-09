@@ -1898,6 +1898,14 @@
   font-size: 12px;
 }
 
+.ink-line-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 220px;
+  flex: 0 0 auto;
+}
+
 /* -------------------------------- 响应式 ------------------------------- */
 
 @media (max-width: 640px) {
@@ -2030,6 +2038,11 @@
 
   .ink-calibration-notes {
     flex-basis: 100%;
+  }
+
+  .ink-line-field {
+    min-width: 0;
+    width: 100%;
   }
 
   .ink-measure-block {
