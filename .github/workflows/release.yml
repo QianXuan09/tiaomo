@@ -1,0 +1,37 @@
+name: Release Obsidian plugin
+
+on:
+  push:
+    tags:
+      - "*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify manifest version
+        run: |
+          node -e "const m=require('./manifest.json'); const tag=process.env.GITHUB_REF_NAME.replace(/^v/,''); if(m.version!==tag){console.error('manifest.json version',m.version,'does not match tag',tag);process.exit(1)}"
+
+      - name: Build release zip
+        run: |
+          mkdir -p dist/ink-formula-manager
+          cp main.js manifest.json styles.css versions.json README.md LICENSE dist/ink-formula-manager/
+          cd dist
+          zip -r "../ink-formula-manager-${{ github.ref_name }}.zip" ink-formula-manager
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+
+        with:
+          files: |
+            main.js
+            manifest.json
+            styles.css
+            versions.json
+            ink-formula-manager-${{ github.ref_name }}.zip
