@@ -13,7 +13,7 @@
 ```bash
 git init
 git add .
-git commit -m "release: v1.4.1"
+git commit -m "release: v1.5.0"
 git branch -M main
 git remote add origin https://github.com/YOUR_NAME/YOUR_REPO.git
 git push -u origin main
@@ -26,14 +26,14 @@ git push -u origin main
 版本号必须和 `manifest.json` 的 `version` 一致：
 
 ```bash
-git tag 1.4.1
-git push origin 1.4.1
+git tag 1.5.0
+git push origin 1.5.0
 ```
 
 仓库里的 `.github/workflows/release.yml` 会：
 
 - 校验 `manifest.json` 版本和 tag；
-- 打包 `ink-formula-manager-1.4.1.zip`；
+- 打包 `ink-formula-manager-1.5.0.zip`；
 - 创建 GitHub Release，并上传 `main.js`、`manifest.json`、`styles.css`、`versions.json` 和 zip。
 
 如果 Actions 不可用，也可以在 GitHub Release 页面手动上传这 5 个文件，效果一样。
@@ -48,7 +48,7 @@ git push origin 1.4.1
 
 ## 5. 手动更新
 
-其他设备也可以直接下载 Release 里的 `ink-formula-manager-1.4.1.zip`，解压覆盖 `.obsidian/plugins/ink-formula-manager/`，然后重启 Obsidian。
+其他设备也可以直接下载 Release 里的 `ink-formula-manager-1.5.0.zip`，解压覆盖 `.obsidian/plugins/ink-formula-manager/`，然后重启 Obsidian。
 
 ## 注意
 

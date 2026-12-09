@@ -1,9 +1,9 @@
 {
   "id": "ink-formula-manager",
   "name": "调墨配方管理",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "minAppVersion": "1.4.0",
-  "description": "调墨配方卡片库：D65/10 Lab、展色轮/印刷双色对比、网辊线数、颜色预测、实测校准与 kg 开料。",
+  "description": "调墨配方卡片库：D65/10 Lab、展色/印刷双色与网辊线数、颜色预测校准、匹配排除色浆、kg 开料。",
   "author": "DSH",
   "isDesktopOnly": false
 }

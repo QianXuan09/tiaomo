@@ -582,9 +582,10 @@ function recommendFromHistory(targetLab, scored, batchKg) {
   const predicted = { l: 0, a: 0, b: 0 };
   chosen.forEach((entry, index) => {
     const weight = weights[index] / weightSum;
-    predicted.l += entry.formula.lab.l * weight;
-    predicted.a += entry.formula.lab.a * weight;
-    predicted.b += entry.formula.lab.b * weight;
+    const lab = entry.lab || entry.formula.lab;
+    predicted.l += lab.l * weight;
+    predicted.a += lab.a * weight;
+    predicted.b += lab.b * weight;
   });
 
   return {
@@ -658,6 +659,36 @@ function invertMatrix(matrix) {
     }
   }
   return augmented.map((row) => row.slice(n));
+}
+
+
+const COMPONENT_ROLES = {
+  colorant: "色浆",
+  vehicle: "调墨油",
+  solvent: "溶剂",
+  other: "其他",
+};
+
+function inferComponentRole(name) {
+  const text = String(name || "");
+  if (/(调墨油|凡立水|光油|树脂|连结料|连接料|基料|清漆|白油|蜡|助剂)/.test(text)) {
+    return "vehicle";
+  }
+  if (/(溶剂|稀释剂|乙醇|醋酸|乙酯|丁酯|丙酯|甲苯|二甲苯|丁酮|丙酮|丙二醇|水)/.test(text)) {
+    return "solvent";
+  }
+  if (/(色浆|色膏|颜料|色粉|色种|红|黄|蓝|绿|黑|白|紫|橙|青|金|银|荧光|钛白|炭黑|酞青|永固|耐晒|联苯|偶氮)/.test(text)) {
+    return "colorant";
+  }
+  return "other";
+}
+
+function normalizeComponentRole(role, name) {
+  return COMPONENT_ROLES[role] ? role : inferComponentRole(name);
+}
+
+function componentRoleLabel(role) {
+  return COMPONENT_ROLES[role] || COMPONENT_ROLES.other;
 }
 
 function componentFractionMap(components) {
@@ -1464,6 +1495,7 @@ function buildNoteContent(data, settings) {
     for (const c of data.components) {
       lines.push("  - name: " + JSON.stringify(String(c.name || "")));
       lines.push("    ratio: " + formatRatio(c.ratio));
+      lines.push("    role: " + JSON.stringify(normalizeComponentRole(c.role, c.name)));
     }
   } else {
     lines.push("components: []");
@@ -1803,9 +1835,16 @@ class InkFormulaPlugin extends Plugin {
     if (Array.isArray(fm.components)) {
       components = fm.components
         .map((item) => {
-          if (typeof item === "string") return { name: item, ratio: 0 };
+          if (typeof item === "string") {
+            return { name: item, ratio: 0, role: inferComponentRole(item) };
+          }
           if (item && typeof item === "object") {
-            return { name: String(item.name === undefined ? "" : item.name), ratio: Number(item.ratio) || 0 };
+            const name = String(item.name === undefined ? "" : item.name);
+            return {
+              name,
+              ratio: Number(item.ratio) || 0,
+              role: normalizeComponentRole(item.role, name),
+            };
           }
           return null;
         })
@@ -2839,7 +2878,9 @@ class FormulaModal extends Modal {
     const initialComponents = formula.components && formula.components.length
       ? formula.components
       : [{ name: "", ratio: "" }, { name: "", ratio: "" }, { name: "", ratio: "" }];
-    initialComponents.forEach((component) => this.addComponentRow(component.name, component.ratio));
+    initialComponents.forEach((component) =>
+      this.addComponentRow(component.name, component.ratio, component.role)
+    );
 
     const addRowButton = createEl("button", "ink-btn ink-btn-small", "＋ 添加组分");
     addRowButton.type = "button";
@@ -3010,13 +3051,31 @@ class FormulaModal extends Modal {
     return wrapper;
   }
 
-  addComponentRow(name, ratio) {
+  addComponentRow(name, ratio, role) {
     const row = createEl("div", "ink-comp-row");
+    const nameWrap = createEl("div", "ink-comp-name-wrap");
     const nameInput = createEl("input", "ink-input ink-comp-name");
     nameInput.type = "text";
     nameInput.placeholder = "材料名称，如：大红粉";
     nameInput.value = name || "";
-    row.appendChild(nameInput);
+    nameWrap.appendChild(nameInput);
+
+    const roleSelect = createEl("select", "ink-select ink-comp-role");
+    [
+      ["auto", "自动分类"],
+      ["colorant", "色浆"],
+      ["vehicle", "调墨油"],
+      ["solvent", "溶剂"],
+      ["other", "其他"],
+    ].forEach(([value, label]) => {
+      const option = createEl("option", "", label);
+      option.value = value;
+      roleSelect.appendChild(option);
+    });
+    roleSelect.value = role && COMPONENT_ROLES[role] ? role : "auto";
+    roleSelect.title = "材料类型：色浆 / 调墨油 / 溶剂 / 其他";
+    nameWrap.appendChild(roleSelect);
+    row.appendChild(nameWrap);
 
     const ratioInput = createEl("input", "ink-input ink-ratio");
     ratioInput.type = "number";
@@ -3301,7 +3360,9 @@ class FormulaModal extends Modal {
         row.querySelector(".ink-ratio").focus();
         return null;
       }
-      result.push({ name, ratio });
+      const rawRole = row.querySelector(".ink-comp-role").value;
+      const role = rawRole === "auto" ? inferComponentRole(name) : normalizeComponentRole(rawRole, name);
+      result.push({ name, ratio, role });
     }
     if (!result.length) {
       new Notice("请至少填写一个配方组分");
@@ -4089,13 +4150,15 @@ class CalibrationModal extends Modal {
   }
 }
 
-function buildMatchReport(targetLab, scored, recommendation, advice, batchKg) {
+function buildMatchReport(targetLab, scored, recommendation, advice, batchKg, targetType, excluded) {
   const lines = [];
+  const typeLabel = targetType === "proof" ? "展色轮色" : "印刷色";
   const srgb = labToSrgb(targetLab);
-  lines.push("### 色差仪调色建议");
+  lines.push("### 色差仪调色建议（" + typeLabel + "）");
   lines.push("");
   lines.push("- 目标：" + formatLabMarkdown(targetLab) + "（" + srgb.hex + (srgb.inGamut ? "" : "，超出 sRGB") + "）");
   lines.push("- 批量：" + formatKg(batchKg) + " kg");
+  if (excluded && excluded.length) lines.push("- 排除材料：" + excluded.join("、"));
   lines.push("");
   lines.push("#### 最接近的历史配方");
   lines.push("| 配方 | 编号 | ΔE00 | ΔL | Δa | Δb |");
@@ -4163,6 +4226,46 @@ function buildMatchReport(targetLab, scored, recommendation, advice, batchKg) {
 /* 色差仪调色匹配弹窗                                                  */
 /* ------------------------------------------------------------------ */
 
+
+class ExcludeMaterialModal extends FuzzySuggestModal {
+  constructor(app, formulas, excluded, onChoose) {
+    super(app);
+    this.onChoose = onChoose;
+    const map = new Map();
+    (formulas || []).forEach((formula) => {
+      (formula.components || []).forEach((component) => {
+        const name = String(component.name || "").trim();
+        if (!name || excluded.has(name)) return;
+        const role = normalizeComponentRole(component.role, name);
+        const item = map.get(name) || { name, role, count: 0 };
+        item.count += 1;
+        map.set(name, item);
+      });
+    });
+    const order = { colorant: 0, vehicle: 1, solvent: 2, other: 3 };
+    this.items = Array.from(map.values()).sort(
+      (a, b) => (order[a.role] - order[b.role]) || a.name.localeCompare(b.name)
+    );
+  }
+
+  getItems() {
+    return this.items;
+  }
+
+  getItemText(item) {
+    return "[" + componentRoleLabel(item.role) + "] " + item.name + " · " + item.count + " 个配方";
+  }
+
+  onChooseItem(item) {
+    this.onChoose(item.name);
+  }
+
+  onOpen() {
+    super.onOpen();
+    this.setPlaceholder("搜索要排除的色浆或材料…");
+  }
+}
+
 class ColorMatchModal extends Modal {
   constructor(app, plugin) {
     super(app);
@@ -4172,6 +4275,8 @@ class ColorMatchModal extends Modal {
     this.recommendation = null;
     this.advice = null;
     this.targetLab = null;
+    this.targetType = "print";
+    this.excluded = new Set();
   }
 
   onOpen() {
@@ -4208,6 +4313,21 @@ class ColorMatchModal extends Modal {
     content.appendChild(section);
 
     const controls = createEl("div", "ink-match-controls");
+    const typeField = createEl("label", "ink-batch-field");
+    typeField.appendChild(createEl("span", "ink-field-label", "目标颜色类型"));
+    this.targetTypeEl = createEl("select", "ink-select");
+    [
+      ["print", "印刷色"],
+      ["proof", "展色轮色"],
+    ].forEach(([value, label]) => {
+      const option = createEl("option", "", label);
+      option.value = value;
+      this.targetTypeEl.appendChild(option);
+    });
+    this.targetTypeEl.value = this.targetType;
+    typeField.appendChild(this.targetTypeEl);
+    controls.appendChild(typeField);
+
     const kgField = createEl("label", "ink-batch-field");
     kgField.appendChild(createEl("span", "ink-field-label", "目标批量（kg）"));
     this.kgEl = createEl("input", "ink-input ink-batch-kg");
@@ -4231,6 +4351,34 @@ class ColorMatchModal extends Modal {
     this.kgEl.addEventListener("change", () => {
       if (this.targetLab) this.analyze();
     });
+    this.targetTypeEl.addEventListener("change", () => {
+      this.targetType = this.targetTypeEl.value === "proof" ? "proof" : "print";
+      if (this.targetLab) this.analyze();
+    });
+
+    const excludeBox = createEl("div", "ink-match-exclude");
+    const excludeHead = createEl("div", "ink-match-exclude-head");
+    excludeHead.appendChild(createEl("span", "ink-field-label", "排除材料（可选）"));
+    this.addExcludeButton = createEl("button", "ink-btn ink-btn-small", "＋ 添加排除");
+    this.addExcludeButton.type = "button";
+    this.addExcludeButton.addEventListener("click", () => {
+      new ExcludeMaterialModal(
+        this.app,
+        this.plugin.getFormulaList(),
+        this.excluded,
+        (name) => {
+          this.excluded.add(name);
+          this.renderExclusions();
+          if (this.targetLab) this.analyze();
+        }
+      ).open();
+    });
+    excludeHead.appendChild(this.addExcludeButton);
+    excludeBox.appendChild(excludeHead);
+    this.excludeChipsEl = createEl("div", "ink-exclude-chips");
+    excludeBox.appendChild(this.excludeChipsEl);
+    content.appendChild(excludeBox);
+    this.renderExclusions();
 
     this.resultsEl = createEl("div", "ink-match-results");
     content.appendChild(this.resultsEl);
@@ -4248,7 +4396,9 @@ class ColorMatchModal extends Modal {
         this.scored,
         this.recommendation,
         this.advice,
-        this.batchKg
+        this.batchKg,
+        this.targetType,
+        Array.from(this.excluded)
       );
       const ok = await copyText(text);
       new Notice(ok ? "调色建议已复制" : "复制失败");
@@ -4273,6 +4423,42 @@ class ColorMatchModal extends Modal {
     }, 40);
   }
 
+  renderExclusions() {
+    if (!this.excludeChipsEl) return;
+    clearEl(this.excludeChipsEl);
+    if (!this.excluded.size) {
+      this.excludeChipsEl.appendChild(
+        createEl("span", "ink-exclude-empty", "未排除材料；可添加不想使用的色浆或调墨油。")
+      );
+      return;
+    }
+    const formulas = this.plugin.getFormulaList();
+    Array.from(this.excluded).forEach((name) => {
+      let role = "other";
+      for (const formula of formulas) {
+        const component = (formula.components || []).find((item) => item.name === name);
+        if (component) {
+          role = normalizeComponentRole(component.role, name);
+          break;
+        }
+      }
+      const chip = createEl("span", "ink-exclude-chip");
+      chip.appendChild(
+        createEl("span", "ink-exclude-chip-label", "[" + componentRoleLabel(role) + "] " + name)
+      );
+      const remove = createEl("button", "ink-exclude-remove", "×");
+      remove.type = "button";
+      remove.title = "取消排除";
+      remove.addEventListener("click", () => {
+        this.excluded.delete(name);
+        this.renderExclusions();
+        if (this.targetLab) this.analyze();
+      });
+      chip.appendChild(remove);
+      this.excludeChipsEl.appendChild(chip);
+    });
+  }
+
   analyze() {
     const lab = this.labField.getLab();
     if (!lab) {
@@ -4286,8 +4472,19 @@ class ColorMatchModal extends Modal {
     }
 
     this.targetLab = lab;
+    const targetType = this.targetTypeEl.value === "proof" ? "proof" : "print";
+    this.targetType = targetType;
     const formulas = this.plugin.getFormulaList();
-    const candidates = formulas.filter((formula) => formula.labTrusted);
+    const candidates = formulas.filter((formula) => {
+      if (targetType === "print" ? !formula.printTrusted : !formula.proofTrusted) return false;
+      if (
+        this.excluded.size &&
+        (formula.components || []).some((component) => this.excluded.has(component.name))
+      ) {
+        return false;
+      }
+      return true;
+    });
     this.copyButton.disabled = false;
     this.scored = [];
     this.recommendation = null;
@@ -4300,19 +4497,24 @@ class ColorMatchModal extends Modal {
     }
 
     this.scored = candidates
-      .map((formula) => ({
-        formula,
-        deltaE: deltaE2000(lab, formula.lab),
-        dL: lab.l - formula.lab.l,
-        dA: lab.a - formula.lab.a,
-        dB: lab.b - formula.lab.b,
-      }))
+      .map((formula) => {
+        const formulaLab = targetType === "print" ? formula.printLab : formula.proofLab;
+        return {
+          formula,
+          lab: formulaLab,
+          deltaE: deltaE2000(lab, formulaLab),
+          dL: lab.l - formulaLab.l,
+          dA: lab.a - formulaLab.a,
+          dB: lab.b - formulaLab.b,
+        };
+      })
       .sort((a, b) => a.deltaE - b.deltaE);
 
     this.recommendation = recommendFromHistory(lab, this.scored, this.batchKg);
+    const baseEntry = this.scored[0];
     this.advice = buildCorrectionAdvice(
       lab,
-      this.scored[0].formula,
+      Object.assign({}, baseEntry.formula, { lab: baseEntry.lab }),
       this.scored.slice(0, 3).map((entry) => entry.formula)
     );
 
@@ -4321,20 +4523,40 @@ class ColorMatchModal extends Modal {
 
   renderNoData() {
     this.copyButton.disabled = true;
-    const staleCount = this.plugin
-      .getFormulaList()
-      .filter((formula) => formula.lab && !formula.labTrusted).length;
+    const typeLabel = this.targetType === "proof" ? "展色轮色" : "印刷色";
+    const formulas = this.plugin.getFormulaList();
+    const totalForType = formulas.filter((formula) =>
+      this.targetType === "proof" ? formula.proofTrusted : formula.printTrusted
+    ).length;
+    const excludedForType = formulas.filter((formula) => {
+      const trusted = this.targetType === "proof" ? formula.proofTrusted : formula.printTrusted;
+      return (
+        trusted &&
+        this.excluded.size &&
+        (formula.components || []).some((component) => this.excluded.has(component.name))
+      );
+    }).length;
     const wrap = createEl("div", "ink-match-empty");
-    wrap.appendChild(createEl("div", "ink-empty-title", "还没有可用的色差仪数据"));
+    wrap.appendChild(
+      createEl("div", "ink-empty-title", "没有可用的" + typeLabel + "配方")
+    );
     wrap.appendChild(
       createEl(
         "div",
         "ink-empty-text",
-        staleCount
+        totalForType === 0
+          ? "历史配方里还没有可用的" +
+              typeLabel +
+              "实测数据。请打开配方，在「颜色测量」里填入" +
+              typeLabel +
+              " Lab 并保存。"
+          : excludedForType > 0
           ? "有 " +
-              staleCount +
-              " 个配方的 Lab 不可用（组分修改后未重测，或只是屏幕反算值）。请打开这些配方点「校准」，重新填入实测 Lab。"
-          : "先打开旧配方，点「编辑」，在「色差仪色样」里填入 L*、a*、b* 并保存。积累几份带 Lab 的配方后，这里就能按 ΔE 找最接近的配方并给出起始配比。"
+            excludedForType +
+            " 个含" +
+            typeLabel +
+            "的配方，但都被你设置的排除材料过滤掉了。可以减少排除项再试。"
+          : "先给历史配方补上" + typeLabel + "实测数据，再回来匹配。"
       )
     );
     const openLibrary = createEl("button", "ink-btn ink-btn-primary", "去配方库补数据");
@@ -4354,7 +4576,10 @@ class ColorMatchModal extends Modal {
     swatch.style.background = targetSrgb.hex;
     target.appendChild(swatch);
     const targetText = createEl("div", "ink-match-target-text");
-    targetText.appendChild(createEl("div", "ink-match-target-title", "目标色样"));
+    const targetTypeLabel = this.targetType === "proof" ? "展色轮色" : "印刷色";
+    targetText.appendChild(
+      createEl("div", "ink-match-target-title", "目标色样 · " + targetTypeLabel)
+    );
     targetText.appendChild(createEl("div", "ink-match-target-lab", formatLab(lab)));
     targetText.appendChild(
       createEl(
@@ -4373,7 +4598,9 @@ class ColorMatchModal extends Modal {
       createEl(
         "p",
         "ink-section-desc",
-        "按 CIEDE2000 排序；ΔE00 越小越接近。ΔL/Δa/Δb 是「目标 − 配方」。"
+        "按 CIEDE2000 排序，比较的是目标" +
+          (this.targetType === "proof" ? "展色轮色" : "印刷色") +
+          "与同一类型的配方 Lab；ΔL/Δa/Δb 是「目标 − 配方」。"
       )
     );
     const list = createEl("div", "ink-match-list");
@@ -4484,9 +4711,11 @@ class ColorMatchModal extends Modal {
 
   buildMatchItem(entry) {
     const formula = entry.formula;
+    const entryLab = entry.lab || formula.lab;
+    const entryHex = entryLab ? labToSrgb(entryLab).hex : formula.color || "#9AA3AD";
     const item = createEl("div", "ink-match-item");
     const swatch = createEl("span", "ink-match-item-swatch");
-    swatch.style.background = formula.color || "#9AA3AD";
+    swatch.style.background = entryHex;
     item.appendChild(swatch);
 
     const info = createEl("div", "ink-match-item-info");
@@ -4500,7 +4729,7 @@ class ColorMatchModal extends Modal {
           formula.screenRuling
             ? formula.screenRuling + " " + (formula.rulingUnit === "l/cm" ? "l/cm" : "lpi")
             : "",
-          formula.lab ? formatLab(formula.lab) : "",
+          entryLab ? formatLab(entryLab) : "",
         ]
           .filter(Boolean)
           .join(" · ")

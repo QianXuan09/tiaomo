@@ -308,6 +308,49 @@ plugin.settings = Object.assign({}, t.DEFAULT_SETTINGS, { openAfterCreate: false
   ok(matchModal.resultsEl.textContent.indexOf("调色方向") !== -1, "color match advice");
   ok(matchModal.copyButton.disabled === false, "color match copy enabled");
 
+  /* ------------------- 目标类型 / 排除材料 ---------------------------- */
+  const firstFrontmatter = cache.get(notePath).frontmatter;
+  firstFrontmatter.proofLabL = 52;
+  firstFrontmatter.proofLabA = 58;
+  firstFrontmatter.proofLabB = 42;
+  firstFrontmatter.proofSource = "measured";
+
+  const labFrontmatter = cache.get(labPath).frontmatter;
+  labFrontmatter.proofLabL = 54;
+  labFrontmatter.proofLabA = 76;
+  labFrontmatter.proofLabB = 63;
+  labFrontmatter.proofSource = "measured";
+
+  const proofMatch = new t.ColorMatchModal(app, plugin);
+  proofMatch.open();
+  proofMatch.targetType = "proof";
+  proofMatch.targetTypeEl.value = "proof";
+  proofMatch.labField.setLab({ l: 52, a: 66, b: 46 });
+  proofMatch.analyze();
+  eq(proofMatch.scored.length, 2, "proof target matches proof labs");
+  ok(
+    proofMatch.resultsEl.textContent.indexOf("目标色样 · 展色轮色") !== -1,
+    "proof target label shown"
+  );
+  ok(
+    proofMatch.scored.every((entry) => entry.lab && Number.isFinite(entry.lab.l)),
+    "proof scoring uses proof lab"
+  );
+
+  proofMatch.excluded.add("钛白粉");
+  proofMatch.renderExclusions();
+  ok(
+    proofMatch.excludeChipsEl.textContent.indexOf("钛白粉") !== -1,
+    "excluded material chip shown"
+  );
+  proofMatch.analyze();
+  eq(proofMatch.scored.length, 1, "excluded material removes matching formula");
+  ok(
+    proofMatch.resultsEl.textContent.indexOf("钛白粉") === -1,
+    "recommendation does not contain excluded colorant"
+  );
+  proofMatch.close();
+
   /* ---------------------------- 颜色预测 ------------------------------ */
   const predictModal = new t.FormulaModal(app, plugin, null);
   predictModal.open();
