@@ -1990,6 +1990,21 @@
   color: var(--text-faint);
 }
 
+.ink-card-factory {
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  margin-top: 1px;
+}
+
+.ink-card-factory.is-unclassified {
+  color: var(--text-faint);
+}
+
+.ink-factory-filter {
+  width: 118px;
+}
+
 /* -------------------------------- 响应式 ------------------------------- */
 
 @media (max-width: 640px) {

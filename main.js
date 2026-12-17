@@ -36,6 +36,8 @@ const DEFAULT_SETTINGS = {
   defaultLabCondition: "D65/10",
   aniloxUnit: "lpi",
   aniloxPresets: "200,250,300,350,400,450,500,600,700,800,1000",
+  factories: "青岛合兴,天津世凯威",
+  defaultFactory: "天津世凯威",
 };
 
 /* 常用印墨颜色名 → 十六进制，用于中文色名识别与自动命名 */
@@ -1302,6 +1304,20 @@ class LabField {
 }
 
 
+
+function parseFactoryList(value) {
+  const names = String(value || "")
+    .split(/[,，]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  return Array.from(new Set(names));
+}
+
+function factoryName(value) {
+  const name = String(value === undefined || value === null ? "" : value).trim();
+  return name || "未分类";
+}
+
 function parseAniloxPresets(value) {
   const numbers = String(value || "")
     .split(/[,，\s]+/)
@@ -1445,6 +1461,7 @@ function buildNoteContent(data, settings) {
   lines.push("---");
   put("type", FORMULA_TYPE);
   put("name", data.name);
+  put("factory", data.factory || "未分类");
   put("code", data.code || "");
   put("color", color);
   put("colorName", colorName);
@@ -1662,6 +1679,12 @@ class InkFormulaPlugin extends Plugin {
     });
 
     this.addCommand({
+      id: "bulk-set-ink-factory",
+      name: "批量设置未分类配方的厂区",
+      callback: () => this.openBulkFactoryAssign(),
+    });
+
+    this.addCommand({
       id: "mark-as-ink-formula",
       name: "将当前笔记标记为调墨配方",
       checkCallback: (checking) => {
@@ -1804,10 +1827,8 @@ class InkFormulaPlugin extends Plugin {
     const oldSource = fm.labSource ? String(fm.labSource) : "measured";
     let printLab = readLab("print");
     let proofLab = readLab("proof");
-    if (!printLab && !proofLab && oldLab) {
-      if (fm.labBasis === "proof") proofLab = oldLab;
-      else printLab = oldLab;
-    }
+    if (!printLab && oldLab && fm.labBasis !== "proof") printLab = oldLab;
+    if (!proofLab && oldLab && fm.labBasis === "proof") proofLab = oldLab;
     const lab = printLab || proofLab || oldLab;
     const printSource = fm.printSource
       ? String(fm.printSource)
@@ -1868,6 +1889,7 @@ class InkFormulaPlugin extends Plugin {
       file,
       path: file.path,
       name: String(fm.name || file.basename),
+      factory: factoryName(fm.factory),
       code: fm.code === undefined || fm.code === null ? "" : String(fm.code),
       color,
       colorName: fm.colorName ? String(fm.colorName) : (fm.color || lab) ? nearestColorName(color) : "",
@@ -1911,19 +1933,24 @@ class InkFormulaPlugin extends Plugin {
       .sort((a, b) => b.mtime - a.mtime);
   }
 
-  getColorModel() {
-    if (!this._colorModel) {
-      this._colorModel = buildColorModel(this.getFormulaList());
+  getColorModel(factory) {
+    const key = factory ? factoryName(factory) : "__all__";
+    if (!this._colorModels) this._colorModels = new Map();
+    if (!this._colorModels.has(key)) {
+      const formulas = this.getFormulaList().filter((formula) => {
+        return !factory || formula.factory === key;
+      });
+      this._colorModels.set(key, buildColorModel(formulas));
     }
-    return this._colorModel;
+    return this._colorModels.get(key);
   }
 
   invalidateColorModel() {
-    this._colorModel = null;
+    this._colorModels = null;
   }
 
   refreshLibraries() {
-    this._colorModel = null;
+    this._colorModels = null;
     if (this._refreshTimer) window.clearTimeout(this._refreshTimer);
     this._refreshTimer = window.setTimeout(() => {
       this._refreshTimer = null;
@@ -1943,6 +1970,10 @@ class InkFormulaPlugin extends Plugin {
 
   openColorMatch() {
     new ColorMatchModal(this.app, this).open();
+  }
+
+  openBulkFactoryAssign() {
+    new BulkFactoryModal(this.app, this).open();
   }
 
   async markAsFormula(file) {
@@ -2026,6 +2057,32 @@ class InkFormulaSettingTab extends PluginSettingTab {
           .setValue(this.plugin.settings.defaultUnit)
           .onChange(async (value) => {
             this.plugin.settings.defaultUnit = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("常用厂区 / 分厂")
+      .setDesc("用逗号分隔，编辑配方时可下拉选择，也可以直接输入新厂区。")
+      .addText((text) =>
+        text
+          .setPlaceholder("青岛合兴,天津世凯威")
+          .setValue(this.plugin.settings.factories)
+          .onChange(async (value) => {
+            this.plugin.settings.factories = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("默认厂区")
+      .setDesc("新建配方时的默认厂区；旧配方没有厂区时显示为「未分类」。")
+      .addText((text) =>
+        text
+          .setPlaceholder("天津世凯威")
+          .setValue(this.plugin.settings.defaultFactory)
+          .onChange(async (value) => {
+            this.plugin.settings.defaultFactory = value.trim() || "未分类";
             await this.plugin.saveSettings();
           })
       );
@@ -2159,6 +2216,7 @@ class FormulaLibraryView extends ItemView {
     this.plugin = plugin;
     this.query = "";
     this.colorFilter = "";
+    this.factoryFilter = "";
     this.sort = "updated";
     this.all = [];
     this._renderTimer = null;
@@ -2209,10 +2267,19 @@ class FormulaLibraryView extends ItemView {
     this.sortEl.value = this.sort;
     toolbar.appendChild(this.sortEl);
 
+    this.factoryEl = createEl("select", "ink-select ink-factory-filter");
+    this.factoryEl.setAttribute("aria-label", "按厂区筛选");
+    toolbar.appendChild(this.factoryEl);
+
     const matchButton = createEl("button", "ink-btn", "色差匹配");
     matchButton.type = "button";
     matchButton.addEventListener("click", () => this.plugin.openColorMatch());
     toolbar.appendChild(matchButton);
+
+    const factoryButton = createEl("button", "ink-btn", "批量设厂区");
+    factoryButton.type = "button";
+    factoryButton.addEventListener("click", () => this.plugin.openBulkFactoryAssign());
+    toolbar.appendChild(factoryButton);
 
     const newButton = createEl("button", "ink-btn ink-btn-primary", "＋ 新建配方");
     newButton.type = "button";
@@ -2238,6 +2305,10 @@ class FormulaLibraryView extends ItemView {
       this.sort = this.sortEl.value;
       this.renderGrid();
     });
+    this.registerDomEvent(this.factoryEl, "change", () => {
+      this.factoryFilter = this.factoryEl.value;
+      this.renderGrid();
+    });
 
     this.renderGrid();
   }
@@ -2260,9 +2331,11 @@ class FormulaLibraryView extends ItemView {
     const filtered = all.filter((formula) => {
       const group = formula.colorName || "未标注";
       if (this.colorFilter && group !== this.colorFilter) return false;
+      if (this.factoryFilter && formula.factory !== this.factoryFilter) return false;
       if (!query) return true;
       const haystack = [
         formula.name,
+        formula.factory,
         formula.code,
         formula.color,
         formula.colorName,
@@ -2297,6 +2370,13 @@ class FormulaLibraryView extends ItemView {
       this.colorFilter = "";
       this._filterSignature = "";
     }
+    if (
+      this.factoryFilter &&
+      !this.all.some((formula) => (formula.factory || "未分类") === this.factoryFilter)
+    ) {
+      this.factoryFilter = "";
+    }
+    this.renderFactoryOptions();
     const visible = this.getVisibleFormulas();
 
     const withLab = this.all.filter((formula) => formula.labTrusted).length;
@@ -2316,6 +2396,27 @@ class FormulaLibraryView extends ItemView {
       return;
     }
     visible.forEach((formula) => this.gridEl.appendChild(this.buildCard(formula)));
+  }
+
+  renderFactoryOptions() {
+    if (!this.factoryEl) return;
+    const groups = Array.from(
+      new Set(this.all.map((formula) => formula.factory || "未分类"))
+    ).sort((a, b) => a.localeCompare(b, "zh-Hans-CN"));
+    clearEl(this.factoryEl);
+    const allOption = createEl("option", "", "全部厂区");
+    allOption.value = "";
+    this.factoryEl.appendChild(allOption);
+    groups.forEach((name) => {
+      const option = createEl("option", "", name);
+      option.value = name;
+      this.factoryEl.appendChild(option);
+    });
+    const selected = groups.indexOf(this.factoryFilter) !== -1 ? this.factoryFilter : "";
+    Array.from(this.factoryEl.querySelectorAll("option")).forEach((option) => {
+      option.selected = option.value === selected;
+    });
+    this.factoryFilter = selected;
   }
 
   renderFilters() {
@@ -2388,6 +2489,7 @@ class FormulaLibraryView extends ItemView {
       this.query = "";
       this.searchEl.value = "";
       this.colorFilter = "";
+      this.factoryFilter = "";
       this._filterSignature = "";
       this.renderGrid();
     });
@@ -2422,6 +2524,13 @@ class FormulaLibraryView extends ItemView {
 
     const body = createEl("div", "ink-card-body");
     body.appendChild(createEl("div", "ink-card-title", formula.name));
+    body.appendChild(
+      createEl(
+        "div",
+        "ink-card-factory" + (formula.factory === "未分类" ? " is-unclassified" : ""),
+        formula.factory || "未分类"
+      )
+    );
 
     const metaParts = [formula.base, formula.usage].filter((part) => String(part || "").trim());
     if (metaParts.length) {
@@ -2659,6 +2768,7 @@ class FormulaModal extends Modal {
   blankFormula() {
     return {
       name: "",
+      factory: this.plugin.settings.defaultFactory || "未分类",
       code: "",
       color: "#C8102E",
       colorName: "",
@@ -2701,6 +2811,21 @@ class FormulaModal extends Modal {
 
     this.codeEl = this.makeInput(formula.code, "例如：INK-001");
     this.appendField(grid, "配方编号", this.codeEl);
+
+    const factoryDatalist = createEl("datalist", "ink-factory-datalist");
+    factoryDatalist.id = "ink-factory-list";
+    parseFactoryList(this.plugin.settings.factories).forEach((name) => {
+      const option = createEl("option");
+      option.value = name;
+      factoryDatalist.appendChild(option);
+    });
+    content.appendChild(factoryDatalist);
+    this.factoryEl = this.makeInput(
+      formula.factory || this.plugin.settings.defaultFactory || "未分类",
+      "例如：天津世凯威"
+    );
+    this.factoryEl.setAttribute("list", "ink-factory-list");
+    this.appendField(grid, "厂区 / 分厂", this.factoryEl, "可从常用厂区选，也可直接输入新厂区");
 
     this.colorTextEl = this.makeInput(formula.color || "#C8102E", "#C8102E / 大红 / rgb(200,16,46)");
     this.colorPickerEl = createEl("input", "ink-color-picker");
@@ -3205,7 +3330,9 @@ class FormulaModal extends Modal {
       return;
     }
 
-    const model = this.plugin.getColorModel();
+    const model = this.plugin.getColorModel(
+      this.factoryEl ? factoryName(this.factoryEl.value) : undefined
+    );
     const result = predictFormulaColor(model, components);
     clearEl(this.predictResultEl);
     if (!result) {
@@ -3469,6 +3596,7 @@ class FormulaModal extends Modal {
       const knownKeys = [
         "type",
         "name",
+        "factory",
         "code",
         "color",
         "colorName",
@@ -3513,6 +3641,7 @@ class FormulaModal extends Modal {
       );
       const data = {
         name,
+        factory: factoryName(this.factoryEl.value),
         tags,
         extra,
         code: this.codeEl.value.trim(),
@@ -3778,7 +3907,7 @@ class CalibrationModal extends Modal {
     summary.appendChild(info);
     content.appendChild(summary);
 
-    const model = this.plugin.getColorModel();
+    const model = this.plugin.getColorModel(this.formula.factory);
     this.prediction = predictFormulaColor(model, this.formula.components || []);
     if (this.prediction) {
       const predictBox = createEl("div", "ink-calibration-predict");
@@ -4150,7 +4279,16 @@ class CalibrationModal extends Modal {
   }
 }
 
-function buildMatchReport(targetLab, scored, recommendation, advice, batchKg, targetType, excluded) {
+function buildMatchReport(
+  targetLab,
+  scored,
+  recommendation,
+  advice,
+  batchKg,
+  targetType,
+  excluded,
+  factory
+) {
   const lines = [];
   const typeLabel = targetType === "proof" ? "展色轮色" : "印刷色";
   const srgb = labToSrgb(targetLab);
@@ -4158,6 +4296,7 @@ function buildMatchReport(targetLab, scored, recommendation, advice, batchKg, ta
   lines.push("");
   lines.push("- 目标：" + formatLabMarkdown(targetLab) + "（" + srgb.hex + (srgb.inGamut ? "" : "，超出 sRGB") + "）");
   lines.push("- 批量：" + formatKg(batchKg) + " kg");
+  if (factory) lines.push("- 厂区：" + (factory === "__all" ? "全部厂区" : factory));
   if (excluded && excluded.length) lines.push("- 排除材料：" + excluded.join("、"));
   lines.push("");
   lines.push("#### 最接近的历史配方");
@@ -4227,6 +4366,81 @@ function buildMatchReport(targetLab, scored, recommendation, advice, batchKg, ta
 /* ------------------------------------------------------------------ */
 
 
+
+class BulkFactoryModal extends Modal {
+  constructor(app, plugin) {
+    super(app);
+    this.plugin = plugin;
+    this.formulas = plugin.getFormulaList().filter((formula) => formula.factory === "未分类");
+    this.saving = false;
+  }
+
+  onOpen() {
+    this.titleEl.setText("批量设置未分类厂区");
+    const content = this.contentEl;
+    clearEl(content);
+    content.appendChild(
+      createEl(
+        "p",
+        "ink-section-note",
+        this.formulas.length
+          ? "把还没有厂区的 " +
+              this.formulas.length +
+              " 个配方统一设为一个厂区。已有厂区的配方不会被修改。"
+          : "没有未分类的配方，不需要批量设置。"
+      )
+    );
+
+    const field = createEl("label", "ink-batch-field");
+    field.appendChild(createEl("span", "ink-field-label", "目标厂区"));
+    this.selectEl = createEl("select", "ink-select");
+    const factories = parseFactoryList(this.plugin.settings.factories);
+    if (this.plugin.settings.defaultFactory) factories.push(this.plugin.settings.defaultFactory);
+    Array.from(new Set(factories)).forEach((name) => {
+      const option = createEl("option", "", name);
+      option.value = name;
+      this.selectEl.appendChild(option);
+    });
+    this.selectEl.value = this.plugin.settings.defaultFactory || factories[0] || "";
+    field.appendChild(this.selectEl);
+    content.appendChild(field);
+
+    const buttons = createEl("div", "ink-modal-footer");
+    const cancel = createEl("button", "ink-btn", "取消");
+    cancel.type = "button";
+    cancel.addEventListener("click", () => this.close());
+    const apply = createEl("button", "ink-btn ink-btn-primary", "应用");
+    apply.type = "button";
+    apply.disabled = !this.formulas.length || !factories.length;
+    apply.addEventListener("click", () => this.apply());
+    buttons.appendChild(cancel);
+    buttons.appendChild(apply);
+    content.appendChild(buttons);
+  }
+
+  async apply() {
+    if (this.saving || !this.formulas.length) return;
+    const factory = String(this.selectEl.value || "").trim();
+    if (!factory || factory === "未分类") return;
+    this.saving = true;
+    try {
+      for (const formula of this.formulas) {
+        await this.app.fileManager.processFrontMatter(formula.file, (frontmatter) => {
+          frontmatter.factory = factory;
+        });
+      }
+      this.plugin.invalidateColorModel();
+      this.plugin.refreshLibraries();
+      new Notice("已把 " + this.formulas.length + " 个配方设为「" + factory + "」");
+      this.close();
+    } catch (error) {
+      console.error("[ink-formula] bulk factory failed", error);
+      new Notice("批量设置失败：" + (error && error.message ? error.message : String(error)));
+      this.saving = false;
+    }
+  }
+}
+
 class ExcludeMaterialModal extends FuzzySuggestModal {
   constructor(app, formulas, excluded, onChoose) {
     super(app);
@@ -4276,6 +4490,7 @@ class ColorMatchModal extends Modal {
     this.advice = null;
     this.targetLab = null;
     this.targetType = "print";
+    this.factory = "__all";
     this.excluded = new Set();
   }
 
@@ -4328,6 +4543,28 @@ class ColorMatchModal extends Modal {
     typeField.appendChild(this.targetTypeEl);
     controls.appendChild(typeField);
 
+    const factoryField = createEl("label", "ink-batch-field");
+    factoryField.appendChild(createEl("span", "ink-field-label", "厂区"));
+    this.factoryEl = createEl("select", "ink-select");
+    const factories = Array.from(
+      new Set(this.plugin.getFormulaList().map((formula) => formula.factory || "未分类"))
+    ).sort((a, b) => a.localeCompare(b, "zh-Hans-CN"));
+    const preferred = this.plugin.settings.defaultFactory || "未分类";
+    this.factory = factories.indexOf(preferred) !== -1 ? preferred : "__all";
+    const allOption = createEl("option", "", "全部厂区");
+    allOption.value = "__all";
+    this.factoryEl.appendChild(allOption);
+    factories.forEach((name) => {
+      const option = createEl("option", "", name);
+      option.value = name;
+      this.factoryEl.appendChild(option);
+    });
+    Array.from(this.factoryEl.querySelectorAll("option")).forEach((option) => {
+      option.selected = option.value === this.factory;
+    });
+    factoryField.appendChild(this.factoryEl);
+    controls.appendChild(factoryField);
+
     const kgField = createEl("label", "ink-batch-field");
     kgField.appendChild(createEl("span", "ink-field-label", "目标批量（kg）"));
     this.kgEl = createEl("input", "ink-input ink-batch-kg");
@@ -4353,6 +4590,10 @@ class ColorMatchModal extends Modal {
     });
     this.targetTypeEl.addEventListener("change", () => {
       this.targetType = this.targetTypeEl.value === "proof" ? "proof" : "print";
+      if (this.targetLab) this.analyze();
+    });
+    this.factoryEl.addEventListener("change", () => {
+      this.factory = this.factoryEl.value || "__all";
       if (this.targetLab) this.analyze();
     });
 
@@ -4398,7 +4639,8 @@ class ColorMatchModal extends Modal {
         this.advice,
         this.batchKg,
         this.targetType,
-        Array.from(this.excluded)
+        Array.from(this.excluded),
+        this.factory
       );
       const ok = await copyText(text);
       new Notice(ok ? "调色建议已复制" : "复制失败");
@@ -4474,8 +4716,10 @@ class ColorMatchModal extends Modal {
     this.targetLab = lab;
     const targetType = this.targetTypeEl.value === "proof" ? "proof" : "print";
     this.targetType = targetType;
+    this.factory = this.factoryEl.value || "__all";
     const formulas = this.plugin.getFormulaList();
     const candidates = formulas.filter((formula) => {
+      if (this.factory !== "__all" && formula.factory !== this.factory) return false;
       if (targetType === "print" ? !formula.printTrusted : !formula.proofTrusted) return false;
       if (
         this.excluded.size &&
@@ -4524,7 +4768,9 @@ class ColorMatchModal extends Modal {
   renderNoData() {
     this.copyButton.disabled = true;
     const typeLabel = this.targetType === "proof" ? "展色轮色" : "印刷色";
-    const formulas = this.plugin.getFormulaList();
+    const formulas = this.plugin.getFormulaList().filter((formula) => {
+      return this.factory === "__all" || formula.factory === this.factory;
+    });
     const totalForType = formulas.filter((formula) =>
       this.targetType === "proof" ? formula.proofTrusted : formula.printTrusted
     ).length;
@@ -4577,8 +4823,9 @@ class ColorMatchModal extends Modal {
     target.appendChild(swatch);
     const targetText = createEl("div", "ink-match-target-text");
     const targetTypeLabel = this.targetType === "proof" ? "展色轮色" : "印刷色";
+    const factoryLabel = this.factory === "__all" ? "全部厂区" : this.factory;
     targetText.appendChild(
-      createEl("div", "ink-match-target-title", "目标色样 · " + targetTypeLabel)
+      createEl("div", "ink-match-target-title", "目标色样 · " + targetTypeLabel + " · " + factoryLabel)
     );
     targetText.appendChild(createEl("div", "ink-match-target-lab", formatLab(lab)));
     targetText.appendChild(

@@ -95,7 +95,10 @@ const app = {
 };
 
 const plugin = new InkFormulaPlugin(app, { id: "ink-formula-manager" });
-plugin.settings = Object.assign({}, t.DEFAULT_SETTINGS, { openAfterCreate: false });
+plugin.settings = Object.assign({}, t.DEFAULT_SETTINGS, {
+  openAfterCreate: false,
+  defaultFactory: "未分类",
+});
 
 /* --------------------------- create formula --------------------------- */
 (async () => {
@@ -235,6 +238,7 @@ plugin.settings = Object.assign({}, t.DEFAULT_SETTINGS, { openAfterCreate: false
   labModal.open();
   labModal.nameEl.value = "色差仪配方";
   labModal.codeEl.value = "INK-002";
+  labModal.factoryEl.value = "天津世凯威";
   labModal.baseEl.value = "水性树脂";
   labModal.usageEl.value = "标签印刷";
   const labRows = [...labModal.compListEl.querySelectorAll(".ink-comp-row")];
@@ -256,6 +260,8 @@ plugin.settings = Object.assign({}, t.DEFAULT_SETTINGS, { openAfterCreate: false
   ok(labNote.indexOf("screenRuling: 150") !== -1, "screen ruling saved");
   ok(labNote.indexOf("rulingUnit: \"lpi\"") !== -1, "line unit saved");
   ok(labNote.indexOf("labCondition: \"D65/10\"") !== -1, "measurement condition saved");
+  ok(labNote.indexOf('factory: "天津世凯威"') !== -1, "factory saved");
+  ok(labNote.indexOf('role: "colorant"') !== -1, "component role saved");
   ok(labNote.indexOf("labBasis: \"print\"") !== -1, "print is authoritative basis");
   ok(labNote.indexOf("展色 → 印刷") !== -1, "note contains proof/print comparison");
 
@@ -350,6 +356,29 @@ plugin.settings = Object.assign({}, t.DEFAULT_SETTINGS, { openAfterCreate: false
     "recommendation does not contain excluded colorant"
   );
   proofMatch.close();
+
+  /* ------------------------- 厂区隔离 -------------------------------- */
+  firstFrontmatter.factory = "青岛合兴";
+  labFrontmatter.factory = "天津世凯威";
+  plugin.invalidateColorModel();
+  eq(plugin.getColorModel("青岛合兴").count, 1, "model scoped to Qingdao factory");
+  eq(plugin.getColorModel("天津世凯威").count, 1, "model scoped to Tianjin factory");
+  eq(plugin.getColorModel().count, 2, "all-factory model includes both");
+
+  const factoryMatch = new t.ColorMatchModal(app, plugin);
+  factoryMatch.open();
+  Array.from(factoryMatch.factoryEl.querySelectorAll("option")).forEach((option) => {
+    option.selected = option.value === "天津世凯威";
+  });
+  factoryMatch.labField.setLab({ l: 55, a: 70, b: 58 });
+  factoryMatch.analyze();
+  eq(factoryMatch.scored.length, 1, "factory filter keeps only selected factory");
+  eq(factoryMatch.scored[0].formula.factory, "天津世凯威", "match result belongs to selected factory");
+  factoryMatch.close();
+
+  firstFrontmatter.factory = "未分类";
+  labFrontmatter.factory = "未分类";
+  plugin.invalidateColorModel();
 
   /* ---------------------------- 颜色预测 ------------------------------ */
   const predictModal = new t.FormulaModal(app, plugin, null);
